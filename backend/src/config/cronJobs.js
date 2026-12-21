@@ -39,52 +39,58 @@ const isWithinDubaiTradingWindow = () => {
 };
 
 /**
- * BULLETPROOF SCHEDULER: Check every 10 seconds for 4 PM Pakistan time
- * CRITICAL: Only trigger once per day using MongoDB atomic lock
+ * BULLETPROOF SCHEDULER: Check every 10 seconds (and on startup) for >= 4 PM Pakistan time
+ * CRITICAL: Only trigger once per day using MongoDB atomic lock.
+ * Catch-up window (hour >= 16) ensures server restarts or sleep at 16:00 never skip a weekday.
  */
 const initCronJobs = () => {
-  console.log('\n🚀 Initializing BULLETPROOF Scheduler (Local Memory + MongoDB Lock)');
-  console.log('   Pattern: Every Mon-Fri at 16:00 (4 PM) Pakistan Time');
+  console.log('\n🚀 Initializing BULLETPROOF Scheduler (Local Memory + MongoDB Lock + Catch-Up)');
+  console.log('   Pattern: Every Mon-Fri at/after 16:00 (4 PM) Pakistan Time');
   console.log('   Timezone: Asia/Karachi (Pakistan)');
-  console.log('   GUARD: Atomic MongoDB lock prevents ANY concurrent execution\n');
+  console.log('   GUARD: Atomic MongoDB lock prevents ANY concurrent or duplicate execution\n');
 
-  // Check every 10 seconds for 4 PM Pakistan time
-  setInterval(async () => {
+  let isCheckingDailyProfits = false;
+
+  const checkAndRunDailyProfits = async () => {
+    if (isCheckingDailyProfits) return;
+    isCheckingDailyProfits = true;
+
     try {
       // Get current time in Pakistan timezone
-      const pakistanTimeString = new Date().toLocaleString('en-US', { 
+      const pakistanTimeString = new Date().toLocaleString('en-US', {
         timeZone: 'Asia/Karachi'
       });
       const pakistanTime = new Date(pakistanTimeString);
-      
+
       const hour = pakistanTime.getHours();
-      const minute = pakistanTime.getMinutes();
       const dayOfWeek = pakistanTime.getDay(); // 0=Sun, 1=Mon, 5=Fri, 6=Sat
       const todayDate = `${pakistanTime.getFullYear()}-${String(pakistanTime.getMonth() + 1).padStart(2, '0')}-${String(pakistanTime.getDate()).padStart(2, '0')}`;
-      
-      // Check: Is it 16:00 (4:00 PM) on Monday-Friday?
-      const isTargetTime = (hour === 16 && minute === 0);
+
+      // Check: Is it at or after 16:00 (4:00 PM) on Monday-Friday?
+      // Using hour >= 16 catches up automatically if the server restarted/slept at 16:00.
+      const isTargetTime = (hour >= 16);
       const isWeekday = (dayOfWeek >= 1 && dayOfWeek <= 5); // Mon-Fri
-      
+
       if (isTargetTime && isWeekday) {
-        // Check if cron already ran today in MongoDB (atomic lock)
+        // Check if cron already ran or failed today in MongoDB (atomic lock)
         const CronLock = require('../models/CronLock');
         const existingLock = await CronLock.findOne({
           jobName: 'dailyProfits',
           dateKey: todayDate
         });
 
-        // If lock exists with completed or running status, skip
-        if (existingLock && (existingLock.status === 'completed' || existingLock.status === 'running')) {
-          return;  // Already running or completed, skip
+        // If any lock exists for today, skip (prevents duplicates and failed-run retry storms)
+        if (existingLock) {
+          return;
         }
 
+        const isCatchUp = hour > 16 || pakistanTime.getMinutes() > 0;
         console.log('\n═══════════════════════════════════════════════════════════');
-        console.log('✅ TRIGGER: Daily Profit Calculation');
-        console.log('   Time: 16:00 (4:00 PM) Pakistan Time');
+        console.log(`✅ TRIGGER: Daily Profit Calculation${isCatchUp ? ' (CATCH-UP)' : ''}`);
+        console.log(`   Time: ${String(hour).padStart(2, '0')}:${String(pakistanTime.getMinutes()).padStart(2, '0')} Pakistan Time`);
         console.log(`   Date: ${todayDate}`);
         console.log('═══════════════════════════════════════════════════════════');
-        
+
         try {
           const result = await profitService.calculateDailyProfits();
           console.log(`✅ Daily ROI job completed:`);
@@ -97,8 +103,16 @@ const initCronJobs = () => {
       }
     } catch (err) {
       console.error('Scheduler check error:', err);
+    } finally {
+      isCheckingDailyProfits = false;
     }
-  }, 10000); // Check every 10 seconds
+  };
+
+  // Run immediately on startup to catch up if server started after 4 PM PKT
+  checkAndRunDailyProfits();
+
+  // Check every 10 seconds
+  setInterval(checkAndRunDailyProfits, 10000);
 
   // Monthly Leadership & Performance Reward distribution at 01:00 AM UTC on 1st of every month
   // This uses node-cron for monthly (less critical timing)

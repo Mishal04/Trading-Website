@@ -109,8 +109,11 @@ const distributeInvestorShare = async (investorShareAmount, adminUserId, note = 
 const calculateDailyProfits = async () => {
   console.log('--- Starting Daily Profit Calculation ---');
   const now = new Date();
-  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const dateKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const pakistanTimeString = now.toLocaleString('en-US', { timeZone: 'Asia/Karachi' });
+  const pakistanTime = new Date(pakistanTimeString);
+  const dateKey = `${pakistanTime.getFullYear()}-${String(pakistanTime.getMonth() + 1).padStart(2, '0')}-${String(pakistanTime.getDate()).padStart(2, '0')}`;
+  // Start of current Pakistan calendar day in UTC (PKT is UTC+05:00 with no DST)
+  const startOfToday = new Date(`${dateKey}T00:00:00+05:00`);
 
   let lock;
   try {
@@ -220,9 +223,10 @@ const calculateDailyProfits = async () => {
     // ── PHASE 2: Process Commissions (DEPTH-BASED 21-LEVEL) ────
     console.log(`\n--- PHASE 2: Processing Commissions (${Object.keys(investorDailyRoiMap).length} investors) ---`);
 
-    // Check if commissions already exist today - if so, skip to prevent duplicates
+    // Check if DAILY LEVEL commissions already exist today (ignore monthly rewards & manual adjustments)
     const anyCommToday = await Transaction.findOne({
       type: 'commission',
+      description: { $regex: /^L\d+ commission \(/ },
       createdAt: { $gte: startOfToday }
     });
 
@@ -272,19 +276,10 @@ const calculateDailyProfits = async () => {
               }
 
               // ✅ CHECK: Is this level unlocked for this upline based on directCount?
-              const unlockedCount = constants.getUnlockedLevelCount(upline.directCount || 0);
-              
-              // IMPORTANT: Only pay commissions up to upline's unlocked level
-              // Example: If upline unlocked 8 levels, only pay L1-L8, not L9+
-              if (networkPosition > unlockedCount) {
-                console.log(`    L${networkPosition}: ${upline.name} cannot receive (unlocked only ${unlockedCount} levels)`);
-                continue;
-              }
-              
-              // Verify the level is actually unlocked using proper check
+              // Single source of truth: constants.isLevelUnlocked handles 0-direct L1 rule properly
               const isLevelUnlocked = constants.isLevelUnlocked(networkPosition, upline.directCount || 0);
               if (!isLevelUnlocked) {
-                console.log(`    L${networkPosition}: ${upline.name} has not unlocked this level`);
+                console.log(`    L${networkPosition}: ${upline.name} has not unlocked this level (directCount: ${upline.directCount || 0})`);
                 continue;
               }
 
